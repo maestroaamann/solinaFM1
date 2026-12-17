@@ -20,8 +20,7 @@ Full USB/TRS MIDI Note On/Off + All Notes Off (CC 123) + Sustain Pedal (CC 64)
 High-contrast 240x240 ST7789 LCD screen with live register bars & 4 knob tiles
 
 ============================================================================ */
-#define APP_NAME "SOLINA BBD"
-#include "platform.c"
+
 
 #define MAX_VOICES  12
 #define BBD_SIZE    2048
