@@ -8,8 +8,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Install Python dependencies
-        run: pip3 install Pillow mido python-rtmidi
+      - name: Install System & Python dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libjack-jackd2-dev
+          pip3 install Pillow mido python-rtmidi
       - name: Clone zvenson/dinghy & JieLi AC791N Toolchain
         run: |
           git clone --depth 1 https://github.com/zvenson/dinghy.git
