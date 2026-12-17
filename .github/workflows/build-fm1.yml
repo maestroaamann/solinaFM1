@@ -1,0 +1,39 @@
+name
+:
+Build FM-1 Solina FWSC
+
+Copy path
+
+on
+:
+
+Copy path
+0
+:
+push
+
+Copy path
+1
+:
+workflow_dispatch
+
+Copy path
+
+jobs
+:
+
+Copy path
+
+build
+:
+
+Copy path
+runs-on
+:
+ubuntu-latest
+
+Copy path
+
+steps
+:
+5 elementer
