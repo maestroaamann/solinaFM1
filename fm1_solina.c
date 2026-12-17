@@ -36,9 +36,9 @@ High-contrast 240x240 ST7789 LCD screen with live register bars & 4 knob tiles
 #define COL_WHITE   0xFFFF  / Crisp Text /
 #define COL_MUTED   0x8410  / Dim Label */
 
-typedef struct {
+
 uint8_t  active;
 uint8_t  sustained;
 uint8_t  note;
 uint8_t  vel;
-uint32_t phase;
+unsigned int osc_phase;
