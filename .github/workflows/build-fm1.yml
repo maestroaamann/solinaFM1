@@ -1,39 +1,29 @@
-name
-:
-Build FM-1 Solina FWSC
+name: Build FM-1 Solina FWSC
+on:
+  push:
+  workflow_dispatch:
 
-Copy path
-
-on
-:
-
-Copy path
-0
-:
-push
-
-Copy path
-1
-:
-workflow_dispatch
-
-Copy path
-
-jobs
-:
-
-Copy path
-
-build
-:
-
-Copy path
-runs-on
-:
-ubuntu-latest
-
-Copy path
-
-steps
-:
-5 elementer
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Python dependencies
+        run: pip3 install Pillow mido python-rtmidi
+      - name: Clone zvenson/dinghy & JieLi AC791N Toolchain
+        run: |
+          git clone --depth 1 https://github.com/zvenson/dinghy.git
+          cd dinghy
+          ./tools/get_toolchain.sh
+          git clone --depth 1 --branch AC79NN_SDK_V1.2.1_2023-12-13 https://gitee.com/Jieli-Tech/fw-AC79_AIoT_SDK.git "$HOME/fw-AC79_AIoT_SDK"
+      - name: Compile fm1_solina.c to fm1_solina.fwsc
+        run: |
+          cd dinghy
+          cp ../fm1_solina.c firmware/src/dinghy.c
+          ./build.sh
+          cp build/dinghy.fwsc ../fm1_solina.fwsc
+      - name: Download Ready-to-Flash .fwsc Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: fm1-solina-firmware
+          path: fm1_solina.fwsc
