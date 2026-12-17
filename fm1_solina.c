@@ -6,14 +6,11 @@
 #define BBD_SIZE    2048
 #define BBD_MASK    (BBD_SIZE - 1)
 
-/* ST7789 RGB565 Color Palette */
-#define COL_BG      0x0841
-#define COL_PANEL   0x10A3
-#define COL_AMBER   0xFD20
-#define COL_CYAN    0x3E7F
-#define COL_GREEN   0x2FE8
-#define COL_WHITE   0xFFFF
-#define COL_MUTED   0x8410
+static inline int32_t clamp_i32(int32_t v, int32_t lo, int32_t hi) {
+    if (v < lo) return lo;
+    if (v > hi) return hi;
+    return v;
+}
 
 typedef struct {
     uint8_t  active;
@@ -55,7 +52,6 @@ typedef struct {
     uint8_t  brilliance_2ft;
     uint8_t  sustain_pedal;
     uint8_t  active_count;
-    uint8_t  last_note;
 } SolinaState;
 
 static SolinaState sm;
@@ -88,11 +84,8 @@ static uint32_t midi_to_phase_inc(uint8_t note) {
     if (note > 127) note = 127;
     int oct_down = (120 - (int)note) / 12;
     int semi = (int)note % 12;
-    if (note >= 120) {
-        return top_oct[semi];
-    }
-    int rem = (120 - (int)note) % 12;
-    if (rem != 0) oct_down += 1;
+    if (note >= 120) return top_oct[semi];
+    if (((120 - (int)note) % 12) != 0) oct_down += 1;
     return top_oct[semi] >> oct_down;
 }
 
@@ -120,72 +113,6 @@ static void solina_update_dsp_params(void) {
     sm.bbd_depth_q8 = (18 + ((sm.knob_bbd * 145) >> 15)) << 8;
     sm.mix_dry      = 32767 - ((sm.knob_bbd * 18000) >> 15);
     sm.mix_bbd      = (sm.knob_bbd * 29000) >> 15;
-}
-
-static void fmt_pct(char *dst, int32_t q15) {
-    int pct = (int)((q15 * 100) >> 15);
-    if (pct < 0) pct = 0;
-    if (pct > 100) pct = 100;
-    if (pct == 100) {
-        dst[0] = '1'; dst[1] = '0'; dst[2] = '0'; dst[3] = '%'; dst[4] = '\0';
-    } else {
-        dst[0] = (char)('0' + (pct / 10));
-        dst[1] = (char)('0' + (pct % 10));
-        dst[2] = '%'; dst[3] = ' '; dst[4] = '\0';
-    }
-}
-
-static void solina_render_lcd(void) {
-    gfx_fill(0, 0, 240, 240, COL_BG);
-    gfx_fill(0, 0, 240, 28, COL_AMBER);
-    gfx_text(8, 7, "SOLINA BBD STRINGS", COL_BG, COL_AMBER);
-    gfx_text(176, 7, sm.bbd_enabled ? "BBD:ON" : "BYPASS", COL_BG, COL_AMBER);
-
-    gfx_fill(6, 34, 228, 22, COL_PANEL);
-    char vbuf[16];
-    vbuf[0] = 'V'; vbuf[1] = 'O'; vbuf[2] = 'I'; vbuf[3] = 'C'; vbuf[4] = 'E'; vbuf[5] = 'S'; vbuf[6] = ':';
-    vbuf[7] = (char)('0' + (sm.active_count / 10));
-    vbuf[8] = (char)('0' + (sm.active_count % 10));
-    vbuf[9] = '/'; vbuf[10] = '1'; vbuf[11] = '2'; vbuf[12] = '\0';
-    gfx_text(12, 39, vbuf, COL_CYAN, COL_PANEL);
-    gfx_text(136, 39, sm.brilliance_2ft ? "2'BRIL:ON" : "2'BRIL:OFF",
-             sm.brilliance_2ft ? COL_GREEN : COL_MUTED, COL_PANEL);
-
-    uint16_t w16 = (uint16_t)((sm.reg_16 * 130) >> 15);
-    uint16_t w8  = (uint16_t)((sm.reg_8  * 130) >> 15);
-    uint16_t w4  = (uint16_t)((sm.reg_4  * 130) >> 15);
-
-    gfx_text(10, 68, "16' CELLO", COL_WHITE, COL_BG);
-    gfx_fill(94, 66, 136, 16, COL_PANEL);
-    gfx_fill(96, 68, w16, 12, COL_CYAN);
-
-    gfx_text(10, 92, " 8' VIOLIN", COL_WHITE, COL_BG);
-    gfx_fill(94, 90, 136, 16, COL_PANEL);
-    gfx_fill(96, 92, w8, 12, COL_AMBER);
-
-    gfx_text(10, 116, " 4' UPPER", COL_WHITE, COL_BG);
-    gfx_fill(94, 114, 136, 16, COL_PANEL);
-    gfx_fill(96, 116, w4, 12, COL_GREEN);
-
-    gfx_text(12, 146, "SHIFT: BBD  |  ENC: 2'BRIL", COL_MUTED, COL_BG);
-
-    char p0[8], p1[8], p2[8], p3[8];
-    fmt_pct(p0, sm.knob_bal);
-    fmt_pct(p1, sm.knob_4ft);
-    fmt_pct(p2, sm.knob_tone);
-    fmt_pct(p3, sm.knob_bbd);
-
-    const char *titles[4] = { "16/8", " 4' ", "TONE", "BBD " };
-    const char *vals[4]   = { p0, p1, p2, p3 };
-
-    for (int k = 0; k < 4; k++) {
-        uint16_t x = (uint16_t)(6 + k * 58);
-        gfx_fill(x, 172, 54, 60, COL_PANEL);
-        gfx_text(x + 10, 182, titles[k], COL_AMBER, COL_PANEL);
-        gfx_text(x + 10, 206, vals[k], COL_WHITE, COL_PANEL);
-    }
-
-    gfx_flush();
 }
 
 static void solina_note_on(uint8_t note, uint8_t vel) {
@@ -229,7 +156,6 @@ static void solina_note_on(uint8_t note, uint8_t vel) {
     v->inc          = midi_to_phase_inc(note);
     v->attack_step  = sm.attack_rate;
     v->release_step = 4;
-    sm.last_note    = note;
 }
 
 static void solina_note_off(uint8_t note) {
@@ -334,23 +260,18 @@ static void app_main(void) {
     sm.lfo_inc      = (uint32_t)((0.65 * 4294967296.0) / 44100.0);
 
     solina_update_dsp_params();
-    solina_render_lcd();
-
-    uint8_t prev_voices = 0;
 
     while (1) {
-        plat_poll();
-
-        midi_msg_t msg;
-        while (midi_pop(&msg)) {
-            uint8_t status = msg.status & 0xF0;
+        uint8_t st, d1, d2;
+        while (midi_get(&st, &d1, &d2)) {
+            uint8_t status = st & 0xF0;
             if (status == 0x90) {
-                solina_note_on(msg.data1, msg.data2);
+                solina_note_on(d1, d2);
             } else if (status == 0x80) {
-                solina_note_off(msg.data1);
+                solina_note_off(d1);
             } else if (status == 0xB0) {
-                if (msg.data1 == 64) {
-                    sm.sustain_pedal = (msg.data2 >= 64) ? 1 : 0;
+                if (d1 == 64) {
+                    sm.sustain_pedal = (d2 >= 64) ? 1 : 0;
                     if (!sm.sustain_pedal) {
                         for (int i = 0; i < MAX_VOICES; i++) {
                             if (sm.voices[i].sustained) {
@@ -359,43 +280,10 @@ static void app_main(void) {
                             }
                         }
                     }
-                } else if (msg.data1 == 120 || msg.data1 == 123) {
+                } else if (d1 == 120 || d1 == 123) {
                     solina_all_notes_off();
                 }
             }
-        }
-
-        int8_t d0 = enc_delta(ENC_KNOB1);
-        int8_t d1 = enc_delta(ENC_KNOB2);
-        int8_t d2 = enc_delta(ENC_KNOB3);
-        int8_t d3 = enc_delta(ENC_KNOB4);
-        uint8_t dirty = 0;
-
-        if (d0 || d1 || d2 || d3) {
-            sm.knob_bal  = clamp_i32(sm.knob_bal  + d0 * 1024, 0, 32767);
-            sm.knob_4ft  = clamp_i32(sm.knob_4ft  + d1 * 1024, 0, 32767);
-            sm.knob_tone = clamp_i32(sm.knob_tone + d2 * 1024, 0, 32767);
-            sm.knob_bbd  = clamp_i32(sm.knob_bbd  + d3 * 1024, 0, 32767);
-            solina_update_dsp_params();
-            dirty = 1;
-        }
-
-        if (btn_pressed(BTN_SHIFT)) {
-            sm.bbd_enabled ^= 1;
-            dirty = 1;
-        }
-        if (btn_pressed(ENC_BTN)) {
-            sm.brilliance_2ft ^= 1;
-            dirty = 1;
-        }
-
-        if (sm.active_count != prev_voices) {
-            prev_voices = sm.active_count;
-            dirty = 1;
-        }
-
-        if (dirty) {
-            solina_render_lcd();
         }
     }
 }
