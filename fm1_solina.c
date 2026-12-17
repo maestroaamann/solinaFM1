@@ -1,3 +1,6 @@
+#include <stdint.h>
+   #define APP_NAME "SOLINA BBD"
+   #include "platform.c"
 /* ============================================================================
 
 M-VAVE FM-1 (JieLi AC7911B / pi32v2) — Solina / VP-330 String Machine
