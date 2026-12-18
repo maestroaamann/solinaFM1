@@ -7,14 +7,14 @@ steps:
 - uses: actions/checkout@v4
 - name: Install Python dependencies
 run: pip3 install Pillow mido python-rtmidi
-- name: Clone zvenson/dinghy & JieLi AC791N Toolchain
+- name: Clone dinghy and JieLi SDK
 run: |
 git config --global http.postBuffer 524288000
 git clone --depth 1 https://github.com/zvenson/dinghy.git
 cd dinghy
 ./tools/get_toolchain.sh
 for i in 1 2 3; do
-echo "Cloner fw-AC79_AIoT_SDK (forsøk $i)..."
+echo "Cloning fw-AC79_AIoT_SDK attempt $i..."
 rm -rf "$HOME/fw-AC79_AIoT_SDK"
 if git clone --depth 1 --branch AC79NN_SDK_V1.2.1_2023-12-13 https://gitee.com/Jieli-Tech/fw-AC79_AIoT_SDK.git "$HOME/fw-AC79_AIoT_SDK"; then
 break
@@ -27,7 +27,7 @@ cd dinghy
 cp ../fm1_solina.c firmware/src/dinghy.c
 ./build.sh
 cp build/dinghy.fwsc ../fm1_solina.fwsc
-- name: Download Ready-to-Flash .fwsc Artifact
+- name: Upload firmware artifact
 uses: actions/upload-artifact@v4
 with:
 name: fm1-solina-firmware
