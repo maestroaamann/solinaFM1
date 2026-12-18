@@ -2,7 +2,7 @@
 #define APP_NAME "SOLINA BBD"
 #include "platform.c"
 
-#define MAX_VOICES  12
+#define MAX_VOICES  6
 #define BBD_SIZE    2048
 #define BBD_MASK    (BBD_SIZE - 1)
 
@@ -246,6 +246,22 @@ static void app_audio(int32_t *out, uint32_t frames) {
 }
 
 static void app_main(void) {
+    sm.knob_bal       = 18022;
+    sm.knob_4ft       = 18022;
+    sm.knob_tone      = 20316;
+    sm.knob_bbd       = 27525;
+    sm.bbd_enabled    = 1;
+    sm.brilliance_2ft = 0;
+    sm.base_delay_q8  = 520 << 8;
+
+    sm.lfo_phase[0] = 0u;
+    sm.lfo_phase[1] = 0x55555555u;
+    sm.lfo_phase[2] = 0xAAAAAAAAu;
+    sm.lfo_inc      = (uint32_t)((0.65 * 4294967296.0) / 44100.0);
+
+    solina_update_dsp_params();
+
+  static void app_main(void) {
     sm.knob_bal       = 18022;
     sm.knob_4ft       = 18022;
     sm.knob_tone      = 20316;
