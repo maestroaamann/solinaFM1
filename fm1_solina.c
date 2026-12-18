@@ -1,36 +1,175 @@
 #include <stdint.h>
-#define APP_NAME "SOLINA TEST"
+#define APP_NAME "SOLINA BBD"
 #include "platform.c"
+#include "kit_midi.h"
 
-static volatile uint32_t g_phase = 0;
-static volatile uint32_t g_inc   = 0;
-static volatile uint8_t  g_on    = 0;
+#define MAX_VOICES  6
+#define BBD_SIZE    512
+#define BBD_MASK    (BBD_SIZE - 1)
+#define KEY0        53u  /* FM-1 nederste tangent = F3 */
 
-static void app_audio(int32_t *out, uint32_t frames) {
-    if (!g_on) return;
-    for (uint32_t n = 0; n < frames; n++) {
-        g_phase += g_inc;
-        /* Enkel trekant/saggtann rett ut i stereo */
-        int32_t s = ((int32_t)(g_phase >> 18) - 8192);
-        out[n * 2]     += s;
-        out[n * 2 + 1] += s;
+typedef struct {
+    volatile uint32_t inc;
+    volatile int32_t  gate;
+    int32_t  env;
+    int32_t  lp_state;
+    uint32_t phase;
+    uint32_t age;
+    uint8_t  note;
+} StringVoice;
+
+static StringVoice voices[MAX_VOICES];
+static int16_t  bbd_l[BBD_SIZE];
+static int16_t  bbd_r[BBD_SIZE];
+static uint32_t bbd_w = 0;
+static uint32_t lfo_ph[3] = { 0u, 0x55555555u, 0xAAAAAAAAu };
+static uint32_t ages = 0;
+
+static volatile int32_t reg_16   = 18000;
+static volatile int32_t reg_8    = 24000;
+static volatile int32_t reg_4    = 14000;
+static volatile int32_t tone_cut = 7000;
+static volatile int32_t bbd_mix  = 22000;
+
+static const uint32_t INC_C9[12] = {
+    815363807u, 863847862u, 915214929u, 969636441u, 1027294024u, 1088380105u,
+    1153098554u, 1221665363u, 1294309365u, 1371273005u, 1452813141u, 1539201906u
+};
+
+static int32_t sine_q15(uint32_t ph) {
+    int32_t x = (int32_t)ph >> 16, ax = x < 0 ? -x : x;
+    int32_t y = (x * (32768 - ax)) >> 13;
+    int32_t ay = y < 0 ? -y : y;
+    y += ((((y * ay) >> 15) - y) * 7373) >> 15;
+    return y > 32767 ? 32767 : y < -32767 ? -32767 : y;
+}
+
+static void play_note(uint32_t note, uint32_t vel) {
+    uint32_t v, pick = 0, best = 0xFFFFFFFFu;
+    if (note > 127u || !vel) return;
+    for (v = 0; v < MAX_VOICES; v++) {
+        uint32_t score = (voices[v].note == note && voices[v].gate) ? 0u
+                       : voices[v].gate ? (0x80000000u + voices[v].age)
+                       : ((uint32_t)voices[v].env + 1u);
+        if (score < best) { best = score; pick = v; }
+    }
+    voices[pick].note = (uint8_t)note;
+    voices[pick].age  = ++ages;
+    voices[pick].inc  = INC_C9[note % 12u] >> (10u - note / 12u);
+    voices[pick].gate = (int32_t)(vel * 110u);
+}
+
+static void stop_note(uint32_t note) {
+    for (uint32_t v = 0; v < MAX_VOICES; v++)
+        if (voices[v].note == note) voices[v].gate = 0;
+}
+
+static void all_off(void) {
+    for (uint32_t v = 0; v < MAX_VOICES; v++)
+        voices[v].gate = 0;
+}
+
+#define MIDI_NOTE(on, note, vel) ((on) ? play_note(note, vel) : stop_note(note))
+#define MIDI_PANIC() all_off()
+
+static inline int32_t bbd_read(const int16_t *buf, uint32_t w, int32_t d_q8) {
+    uint32_t i0 = (w - (uint32_t)(d_q8 >> 8)) & BBD_MASK;
+    uint32_t i1 = (i0 - 1u) & BBD_MASK;
+    int32_t f = d_q8 & 0xFF;
+    return (int32_t)buf[i0] + ((((int32_t)buf[i1] - (int32_t)buf[i0]) * f) >> 8);
+}
+
+/* Lyd-ISR: ren 32-bit heltallsmattematikk, rask og krasjfri */
+static void app_audio(int32_t *out, uint32_t n) {
+    int32_t r16 = reg_16, r8 = reg_8, r4 = reg_4, tc = tone_cut, bm = bbd_mix;
+    int32_t dry_m = 32767 - (bm >> 1);
+
+    for (uint32_t i = 0; i < n; i++) {
+        int32_t acc = 0;
+
+        for (uint32_t v = 0; v < MAX_VOICES; v++) {
+            StringVoice *sv = &voices[v];
+            int32_t env = sv->env, g = sv->gate;
+            if (!env && !g) continue;
+
+            if (env < g) { env += 12; if (env > g) env = g; }
+            else if (env > g) { env -= 4; if (env < g) env = g; }
+            sv->env = env;
+
+            sv->phase += sv->inc;
+            int32_t s8  = (int32_t)(sv->phase >> 17) - 16384;
+            int32_t s16 = (int32_t)((sv->phase >> 1) >> 17) - 16384;
+            int32_t s4  = (int32_t)((sv->phase << 1) >> 17) - 16384;
+
+            int32_t raw = ((s8 * r8) >> 15) + ((s16 * r16) >> 15) + ((s4 * r4) >> 15);
+            sv->lp_state += ((raw - sv->lp_state) * tc) >> 15;
+            acc += (sv->lp_state * env) >> 15;
+        }
+
+        int32_t dry = acc >> 1;
+        if (dry > 32767) dry = 32767;
+        if (dry < -32767) dry = -32767;
+
+        bbd_l[bbd_w] = (int16_t)dry;
+        bbd_r[bbd_w] = (int16_t)dry;
+
+        int32_t d0 = (160 << 8) + ((sine_q15(lfo_ph[0]) * 55) >> 7);
+        int32_t d1 = (160 << 8) + ((sine_q15(lfo_ph[1]) * 55) >> 7);
+        int32_t d2 = (160 << 8) + ((sine_q15(lfo_ph[2]) * 55) >> 7);
+        lfo_ph[0] += 63293u;
+        lfo_ph[1] += 63293u;
+        lfo_ph[2] += 63293u;
+
+        int32_t wet_l = (bbd_read(bbd_l, bbd_w, d0) + bbd_read(bbd_l, bbd_w, d1)) >> 1;
+        int32_t wet_r = (bbd_read(bbd_r, bbd_w, d2) + bbd_read(bbd_r, bbd_w, d1)) >> 1;
+        bbd_w = (bbd_w + 1u) & BBD_MASK;
+
+        out[2u * i]      += ((dry * dry_m) >> 15) + ((wet_l * bm) >> 15);
+        out[2u * i + 1u] += ((dry * dry_m) >> 15) + ((wet_r * bm) >> 15);
     }
 }
 
-static void app_main(void) {
-    /* 440 Hz A4 som testtone så vi vet at app_main faktisk lever */
-    g_inc = 42862994u;
-    g_on  = 1;
+static void draw_ui(int32_t oct) {
+    lcd_fill(0, 0, 240, 240, C_BLACK);
+    draw_text_box(0, 26, 240, &FONT_L, "SOLINA BBD", RGB(255, 180, 40), 1);
+    draw_text_box(0, 74, 240, &FONT_S, "16' / 8' / 4' STRINGS", RGB(180, 220, 255), 1);
+    draw_text_box(0, 102, 240, &FONT_S, "3-PHASE BBD ENSEMBLE", RGB(100, 240, 160), 1);
+    draw_text_box(0, 150, 240, &FONT_S, "K1:16/8  K2:4'  K3:TONE  K4:BBD", RGB(180, 180, 180), 1);
+    char s[16] = "OCT  ";
+    s[4] = oct < 0 ? '-' : '+';
+    s[5] = (char)('0' + (oct < 0 ? -oct : oct));
+    s[6] = 0;
+    draw_text_box(0, 195, 240, &FONT_S, s, C_WHITE, 1);
+}
 
-    while (1) {
-        uint8_t st, d1, d2;
-        while (midi_get(&st, &d1, &d2)) {
-            uint8_t cmd = st & 0xF0;
-            if (cmd == 0x90 && d2 > 0) {
-                g_on = 1;
-            } else if (cmd == 0x80 || (cmd == 0x90 && d2 == 0)) {
-                g_on = 0;
-            }
+static void app_main(void) {
+    uint32_t prev = 0;
+    uint8_t held[27] = {0};
+    int32_t oct = 0;
+    draw_ui(oct);
+
+    for (;;) {
+        platform_poll();   /* <-- VIKTIG: holder FM-1 i live uten usb rescue! */
+        midi_poll(0);
+
+        uint32_t keys = fm1_in.notes;
+        uint32_t down = keys & ~prev;
+        uint32_t up   = prev & ~keys;
+        prev = keys;
+        uint32_t base = (uint32_t)((int32_t)KEY0 + 12 * oct);
+
+        for (uint32_t k = 0; k < 27u; k++) {
+            if ((down >> k) & 1u) { held[k] = (uint8_t)(base + k); play_note(held[k], 110); }
+            if ((up   >> k) & 1u) { stop_note(held[k]); }
+            fm1_led_key(KEY_LED(k), (keys >> k) & 1u);
         }
+
+        uint32_t rel = 0;
+        uint32_t b = fm1_input_edges(&rel);
+        if ((b & (1u << BTN_OCT_DOWN)) && oct > -2) { oct--; draw_ui(oct); }
+        if ((b & (1u << BTN_OCT_UP))   && oct <  2) { oct++; draw_ui(oct); }
+
+        fm1_led_key(BTN_OCT_DOWN, oct < 0);
+        fm1_led_key(BTN_OCT_UP,   oct > 0);
     }
 }
