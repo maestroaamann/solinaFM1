@@ -254,4 +254,36 @@ static void app_main(void) {
     sm.brilliance_2ft = 0;
     sm.base_delay_q8  = 520 << 8;
 
-    sm.lfo_
+    sm.lfo_phase[0] = 0u;
+    sm.lfo_phase[1] = 0x55555555u;
+    sm.lfo_phase[2] = 0xAAAAAAAAu;
+    sm.lfo_inc      = (uint32_t)((0.65 * 4294967296.0) / 44100.0);
+
+    solina_update_dsp_params();
+
+    while (1) {
+        uint8_t st, d1, d2;
+        while (midi_get(&st, &d1, &d2)) {
+            uint8_t status = st & 0xF0;
+            if (status == 0x90) {
+                solina_note_on(d1, d2);
+            } else if (status == 0x80) {
+                solina_note_off(d1);
+            } else if (status == 0xB0) {
+                if (d1 == 64) {
+                    sm.sustain_pedal = (d2 >= 64) ? 1 : 0;
+                    if (!sm.sustain_pedal) {
+                        for (int i = 0; i < MAX_VOICES; i++) {
+                            if (sm.voices[i].sustained) {
+                                sm.voices[i].active = 0;
+                                sm.voices[i].sustained = 0;
+                            }
+                        }
+                    }
+                } else if (d1 == 120 || d1 == 123) {
+                    solina_all_notes_off();
+                }
+            }
+        }
+    }
+}
