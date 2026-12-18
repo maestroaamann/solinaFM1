@@ -3,14 +3,8 @@
 #include "platform.c"
 
 #define MAX_VOICES  6
-#define BBD_SIZE    2048
+#define BBD_SIZE    512
 #define BBD_MASK    (BBD_SIZE - 1)
-
-static inline int32_t clamp_i32(int32_t v, int32_t lo, int32_t hi) {
-    if (v < lo) return lo;
-    if (v > hi) return hi;
-    return v;
-}
 
 typedef struct {
     uint8_t  active;
@@ -27,16 +21,11 @@ typedef struct {
 
 typedef struct {
     StringVoice voices[MAX_VOICES];
-    int32_t  bbd_l[BBD_SIZE];
-    int32_t  bbd_r[BBD_SIZE];
+    int16_t  bbd_l[BBD_SIZE];
+    int16_t  bbd_r[BBD_SIZE];
     uint32_t write_idx;
     uint32_t lfo_phase[3];
     uint32_t lfo_inc;
-
-    int32_t  knob_bal;
-    int32_t  knob_4ft;
-    int32_t  knob_tone;
-    int32_t  knob_bbd;
 
     int32_t  reg_16;
     int32_t  reg_8;
@@ -49,9 +38,7 @@ typedef struct {
     int32_t  mix_bbd;
 
     uint8_t  bbd_enabled;
-    uint8_t  brilliance_2ft;
     uint8_t  sustain_pedal;
-    uint8_t  active_count;
 } SolinaState;
 
 static SolinaState sm;
@@ -97,22 +84,13 @@ static inline int32_t sin_q15(uint32_t p) {
     return a + (((b - a) * (int32_t)f) >> 8);
 }
 
-static inline int32_t bbd_read_q8(const int32_t *buf, uint32_t w, int32_t d_q8) {
+static inline int32_t bbd_read_q8(const int16_t *buf, uint32_t w, int32_t d_q8) {
     uint32_t i0 = (w - (uint32_t)(d_q8 >> 8)) & BBD_MASK;
     uint32_t i1 = (i0 - 1u) & BBD_MASK;
     int32_t frac = d_q8 & 0xFF;
-    return buf[i0] + (((buf[i1] - buf[i0]) * frac) >> 8);
-}
-
-static void solina_update_dsp_params(void) {
-    sm.reg_16 = 28000 - ((sm.knob_bal * 18000) >> 15);
-    sm.reg_8  = 14000 + ((sm.knob_bal * 18500) >> 15);
-    sm.reg_4  = (sm.knob_4ft * 24000) >> 15;
-    sm.tone_cut    = 1800 + ((sm.knob_tone * 14700) >> 15);
-    sm.attack_rate = 2 + ((sm.knob_tone * 24) >> 15);
-    sm.bbd_depth_q8 = (18 + ((sm.knob_bbd * 145) >> 15)) << 8;
-    sm.mix_dry      = 32767 - ((sm.knob_bbd * 18000) >> 15);
-    sm.mix_bbd      = (sm.knob_bbd * 29000) >> 15;
+    int32_t a = buf[i0];
+    int32_t b = buf[i1];
+    return a + (((b - a) * frac) >> 8);
 }
 
 static void solina_note_on(uint8_t note, uint8_t vel) {
@@ -155,7 +133,7 @@ static void solina_note_on(uint8_t note, uint8_t vel) {
     v->vel          = vel;
     v->inc          = midi_to_phase_inc(note);
     v->attack_step  = sm.attack_rate;
-    v->release_step = 4;
+    v->release_step = 6;
 }
 
 static void solina_note_off(uint8_t note) {
@@ -174,15 +152,10 @@ static void solina_all_notes_off(void) {
     }
 }
 
+/* Pure 32-bit integer audio callback (no 64-bit math, minimal RAM) */
 static void app_audio(int32_t *out, uint32_t frames) {
-    uint8_t count = 0;
-    for (int i = 0; i < MAX_VOICES; i++) {
-        if (sm.voices[i].active || sm.voices[i].env > 64) count++;
-    }
-    sm.active_count = count;
-
     for (uint32_t n = 0; n < frames; n++) {
-        int64_t dry_acc = 0;
+        int32_t dry_acc = 0;
 
         for (int i = 0; i < MAX_VOICES; i++) {
             StringVoice *v = &sm.voices[i];
@@ -190,54 +163,52 @@ static void app_audio(int32_t *out, uint32_t frames) {
 
             if (v->active) {
                 v->env += v->attack_step;
-                if (v->env > 32768) v->env = 32768;
+                if (v->env > 16384) v->env = 16384;
             } else {
                 v->env -= v->release_step;
                 if (v->env < 0) v->env = 0;
             }
 
             v->phase += v->inc;
-            int32_t s8  = (int32_t)(v->phase >> 16) - 32768;
-            int32_t s16 = (int32_t)((v->phase >> 1) >> 16) - 32768;
-            int32_t s4  = (int32_t)((v->phase << 1) >> 16) - 32768;
+            int32_t s8  = (int32_t)(v->phase >> 17) - 16384;
+            int32_t s16 = (int32_t)((v->phase >> 1) >> 17) - 16384;
+            int32_t s4  = (int32_t)((v->phase << 1) >> 17) - 16384;
 
-            int64_t raw = ((int64_t)s8  * sm.reg_8 +
-                           (int64_t)s16 * sm.reg_16 +
-                           (int64_t)s4  * sm.reg_4) >> 15;
-
-            if (sm.brilliance_2ft) {
-                int32_t s2 = (int32_t)((v->phase << 2) >> 16) - 32768;
-                raw += ((int64_t)s2 * (sm.reg_4 >> 1)) >> 15;
-            }
+            int32_t raw = ((s8 * sm.reg_8) >> 15) +
+                          ((s16 * sm.reg_16) >> 15) +
+                          ((s4 * sm.reg_4) >> 15);
 
             v->lp_state += ((raw - v->lp_state) * sm.tone_cut) >> 15;
             dry_acc += (v->lp_state * v->env) >> 15;
         }
 
-        int32_t dry = (int32_t)(dry_acc >> 2);
-        sm.bbd_l[sm.write_idx] = dry;
-        sm.bbd_r[sm.write_idx] = dry;
+        int32_t dry = dry_acc >> 1;
+        if (dry > 32767) dry = 32767;
+        if (dry < -32767) dry = -32767;
 
-        int32_t d0 = sm.base_delay_q8 + (((int64_t)sin_q15(sm.lfo_phase[0]) * sm.bbd_depth_q8) >> 15);
-        int32_t d1 = sm.base_delay_q8 + (((int64_t)sin_q15(sm.lfo_phase[1]) * sm.bbd_depth_q8) >> 15);
-        int32_t d2 = sm.base_delay_q8 + (((int64_t)sin_q15(sm.lfo_phase[2]) * sm.bbd_depth_q8) >> 15);
+        sm.bbd_l[sm.write_idx] = (int16_t)dry;
+        sm.bbd_r[sm.write_idx] = (int16_t)dry;
+
+        int32_t d0 = sm.base_delay_q8 + ((sin_q15(sm.lfo_phase[0]) * sm.bbd_depth_q8) >> 15);
+        int32_t d1 = sm.base_delay_q8 + ((sin_q15(sm.lfo_phase[1]) * sm.bbd_depth_q8) >> 15);
+        int32_t d2 = sm.base_delay_q8 + ((sin_q15(sm.lfo_phase[2]) * sm.bbd_depth_q8) >> 15);
 
         sm.lfo_phase[0] += sm.lfo_inc;
         sm.lfo_phase[1] += sm.lfo_inc;
         sm.lfo_phase[2] += sm.lfo_inc;
 
-        int64_t wet_l = ((int64_t)bbd_read_q8(sm.bbd_l, sm.write_idx, d0) * 22000 +
-                         (int64_t)bbd_read_q8(sm.bbd_l, sm.write_idx, d1) * 10768) >> 15;
-        int64_t wet_r = ((int64_t)bbd_read_q8(sm.bbd_r, sm.write_idx, d2) * 22000 +
-                         (int64_t)bbd_read_q8(sm.bbd_r, sm.write_idx, d1) * 10768) >> 15;
+        int32_t wet_l = (bbd_read_q8(sm.bbd_l, sm.write_idx, d0) +
+                         bbd_read_q8(sm.bbd_l, sm.write_idx, d1)) >> 1;
+        int32_t wet_r = (bbd_read_q8(sm.bbd_r, sm.write_idx, d2) +
+                         bbd_read_q8(sm.bbd_r, sm.write_idx, d1)) >> 1;
 
         sm.write_idx = (sm.write_idx + 1u) & BBD_MASK;
 
         int32_t out_l = sm.bbd_enabled
-            ? (int32_t)(((int64_t)dry * sm.mix_dry + wet_l * sm.mix_bbd) >> 15)
+            ? (((dry * sm.mix_dry) >> 15) + ((wet_l * sm.mix_bbd) >> 15))
             : dry;
         int32_t out_r = sm.bbd_enabled
-            ? (int32_t)(((int64_t)dry * sm.mix_dry + wet_r * sm.mix_bbd) >> 15)
+            ? (((dry * sm.mix_dry) >> 15) + ((wet_r * sm.mix_bbd) >> 15))
             : dry;
 
         out[n * 2]     += out_l;
@@ -246,20 +217,21 @@ static void app_audio(int32_t *out, uint32_t frames) {
 }
 
 static void app_main(void) {
-    sm.knob_bal       = 18022;
-    sm.knob_4ft       = 18022;
-    sm.knob_tone      = 20316;
-    sm.knob_bbd       = 27525;
-    sm.bbd_enabled    = 1;
-    sm.brilliance_2ft = 0;
-    sm.base_delay_q8  = 520 << 8;
+    sm.reg_16        = 20000;
+    sm.reg_8         = 26000;
+    sm.reg_4         = 14000;
+    sm.tone_cut      = 6500;
+    sm.attack_rate   = 12;
+    sm.bbd_enabled   = 1;
+    sm.base_delay_q8 = 180 << 8;
+    sm.bbd_depth_q8  = 60 << 8;
+    sm.mix_dry       = 16000;
+    sm.mix_bbd       = 24000;
 
     sm.lfo_phase[0] = 0u;
     sm.lfo_phase[1] = 0x55555555u;
     sm.lfo_phase[2] = 0xAAAAAAAAu;
-    sm.lfo_inc      = (uint32_t)((0.65 * 4294967296.0) / 44100.0);
-
-    solina_update_dsp_params();
+    sm.lfo_inc      = 63293u; /* ~0.65 Hz at 44100 Hz */
 
     while (1) {
         uint8_t st, d1, d2;
