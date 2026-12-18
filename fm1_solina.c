@@ -1,7 +1,6 @@
 #include <stdint.h>
 #define APP_NAME "SOLINA BBD"
 #include "platform.c"
-#include "kit_midi.h"
 
 #define MAX_VOICES  6
 #define BBD_SIZE    512
@@ -69,8 +68,10 @@ static void all_off(void) {
         voices[v].gate = 0;
 }
 
+/* MÅ defineres FØR #include "kit_midi.h"! */
 #define MIDI_NOTE(on, note, vel) ((on) ? play_note(note, vel) : stop_note(note))
 #define MIDI_PANIC() all_off()
+#include "kit_midi.h"
 
 static inline int32_t bbd_read(const int16_t *buf, uint32_t w, int32_t d_q8) {
     uint32_t i0 = (w - (uint32_t)(d_q8 >> 8)) & BBD_MASK;
@@ -79,7 +80,6 @@ static inline int32_t bbd_read(const int16_t *buf, uint32_t w, int32_t d_q8) {
     return (int32_t)buf[i0] + ((((int32_t)buf[i1] - (int32_t)buf[i0]) * f) >> 8);
 }
 
-/* Lyd-ISR: ren 32-bit heltallsmattematikk, rask og krasjfri */
 static void app_audio(int32_t *out, uint32_t n) {
     int32_t r16 = reg_16, r8 = reg_8, r4 = reg_4, tc = tone_cut, bm = bbd_mix;
     int32_t dry_m = 32767 - (bm >> 1);
@@ -149,7 +149,7 @@ static void app_main(void) {
     draw_ui(oct);
 
     for (;;) {
-        platform_poll();   /* <-- VIKTIG: holder FM-1 i live uten usb rescue! */
+        platform_poll();
         midi_poll(0);
 
         uint32_t keys = fm1_in.notes;
